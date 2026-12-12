@@ -5,6 +5,8 @@
 #include "ExpandingWaveComponent.generated.h"
 
 class ACharacter;
+class UNiagaraComponent;
+class UNiagaraSystem;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FWaveCharacterDetected, ACharacter*, Character);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FWaveFinished);
@@ -59,6 +61,19 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Combat|Wave", meta=(ClampMin="1", Units="cm"))
     float WaveHeight = 40.f;
 
+    /** Spawned at GroundOrigin in world space. Clear to disable visuals. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Combat|Wave|Visuals")
+    TObjectPtr<UNiagaraSystem> WaveEffect;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Combat|Wave|Visuals")
+    FLinearColor PrimaryColor = FLinearColor(1.f, .012f, .36f);
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Combat|Wave|Visuals")
+    FLinearColor SecondaryColor = FLinearColor(.18f, .035f, 1.f);
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Combat|Wave|Visuals", meta=(ClampMin="0"))
+    float WaveIntensity = 1.f;
+
     /** Collision object channels used by target capsules. Defaults to Pawn. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Combat|Wave")
     TArray<TEnumAsByte<ECollisionChannel>> TargetObjectChannels;
@@ -71,6 +86,9 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    UPROPERTY(Transient)
+    TObjectPtr<UNiagaraComponent> ActiveEffect;
+
     bool bRunning = false;
     uint64 Generation = 0;
     float CurrentRadius = 0.f;

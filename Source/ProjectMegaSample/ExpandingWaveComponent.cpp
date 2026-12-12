@@ -6,6 +6,10 @@
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
+#include "UObject/ConstructorHelpers.h"
 
 UExpandingWaveComponent::UExpandingWaveComponent()
 {
@@ -13,6 +17,9 @@ UExpandingWaveComponent::UExpandingWaveComponent()
     PrimaryComponentTick.bStartWithTickEnabled = false;
     PrimaryComponentTick.TickGroup = TG_PostPhysics;
     TargetObjectChannels.Add(ECC_Pawn);
+    static ConstructorHelpers::FObjectFinder<UNiagaraSystem> DefaultWave(
+        TEXT("/Game/VFXy_Klaudii/ExpandingWave/NS_ExpandingWave.NS_ExpandingWave"));
+    WaveEffect = DefaultWave.Object;
 }
 
 bool UExpandingWaveComponent::StartWave(FVector GroundOrigin)
@@ -49,11 +56,38 @@ bool UExpandingWaveComponent::StartWave(FVector GroundOrigin)
     ++Generation;
     bRunning = true;
     SetComponentTickEnabled(true);
+    if (WaveEffect && WaveIntensity > 0.f && GetNetMode() != NM_DedicatedServer)
+    {
+        ActiveEffect = UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, WaveEffect, Origin,
+            FRotator::ZeroRotator, FVector::OneVector, false, false, ENCPoolMethod::None, false);
+        if (ActiveEffect)
+        {
+            // The material moves the vertices beyond the source mesh bounds.
+            const float Extent = FMath::Max(ActiveMaxRadius + 100.f, 300.f);
+            ActiveEffect->SetSystemFixedBounds(FBox(FVector(-Extent, -Extent, -20.f),
+                FVector(Extent, Extent, FMath::Max(300.f, ActiveHeight * 2.f))));
+            ActiveEffect->SetVariableFloat(TEXT("User.CurrentRadius"), 0.f);
+            ActiveEffect->SetVariableFloat(TEXT("User.MaxRadius"), ActiveMaxRadius);
+            ActiveEffect->SetVariableFloat(TEXT("User.RingWidth"), ActiveWidth);
+            ActiveEffect->SetVariableFloat(TEXT("User.WaveHeight"), ActiveHeight);
+            ActiveEffect->SetVariableFloat(TEXT("User.Duration"), ActiveMaxRadius / ActiveSpeed + 0.1f);
+            ActiveEffect->SetVariableFloat(TEXT("User.Intensity"), WaveIntensity);
+            ActiveEffect->SetVariableLinearColor(TEXT("User.PrimaryColor"), PrimaryColor);
+            ActiveEffect->SetVariableLinearColor(TEXT("User.SecondaryColor"), SecondaryColor);
+            ActiveEffect->AddTickPrerequisiteComponent(this);
+            ActiveEffect->Activate(true);
+        }
+    }
     return true;
 }
 
 void UExpandingWaveComponent::StopWave()
 {
+    if (IsValid(ActiveEffect))
+    {
+        ActiveEffect->DestroyComponent();
+    }
+    ActiveEffect = nullptr;
     ++Generation;
     bRunning = false;
     SetComponentTickEnabled(false);
@@ -78,6 +112,10 @@ void UExpandingWaveComponent::TickComponent(float DeltaTime, ELevelTick TickType
     // Cover the entire radial distance travelled this frame, not just the new ring.
     const float InnerRadius = FMath::Max(0.f, CurrentRadius - ActiveWidth);
     CurrentRadius = FMath::Min(ActiveMaxRadius, CurrentRadius + ActiveSpeed * DeltaTime);
+    if (IsValid(ActiveEffect))
+    {
+        ActiveEffect->SetVariableFloat(TEXT("User.CurrentRadius"), CurrentRadius);
+    }
     const FVector QueryCenter = Origin + FVector(0, 0, ActiveHeight * 0.5f);
     FCollisionObjectQueryParams ObjectParams;
     for (const ECollisionChannel Channel : ActiveChannels)

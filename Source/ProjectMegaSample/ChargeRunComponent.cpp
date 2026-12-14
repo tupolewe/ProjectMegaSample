@@ -72,6 +72,13 @@ bool UChargeRunComponent::TryStartCharge(AActor* Target, const FChargeRunSetting
     ++RunId;
     SetComponentTickEnabled(true);
     C->SetActorRotation(Direction.Rotation());
+    if (SpeedPowerTrail.bEnabled && GetNetMode() != NM_DedicatedServer &&
+        (SpeedPowerTrail.Intensity > 0.f || SpeedPowerTrail.HeatDistortion > 0.f))
+    {
+        ActiveTrail = NewObject<USpeedPowerTrailComponent>(C, NAME_None, RF_Transient);
+        ActiveTrail->RegisterComponent();
+        ActiveTrail->StartTrail(SpeedPowerTrail);
+    }
     // Lock and broadcast on the first movement tick, after the owning BT task has registered this run.
     return true;
 }
@@ -162,6 +169,12 @@ void UChargeRunComponent::Finish(EChargeRunEndReason Reason, bool bNotify)
     bCharging = false;
     LastEndReason = Reason;
     SetComponentTickEnabled(false);
+    if (IsValid(ActiveTrail))
+    {
+        if (bNotify) ActiveTrail->StopTrail();
+        else ActiveTrail->DestroyComponent();
+    }
+    ActiveTrail = nullptr;
     if (UCharacterMovementComponent* Move = Movement.Get())
     {
         Move->RemoveRootMotionSourceByID(SourceId);

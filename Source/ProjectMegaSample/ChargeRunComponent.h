@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "SpeedPowerTrailComponent.h"
 #include "ChargeRunComponent.generated.h"
 
 class ACharacter;
@@ -48,6 +49,9 @@ class PROJECTMEGASAMPLE_API UChargeRunComponent : public UActorComponent
     GENERATED_BODY()
 public:
     UChargeRunComponent();
+    /** Applied on the next successful charge. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Combat|Charge|Visuals", meta=(ShowOnlyInnerProperties))
+    FSpeedPowerTrailSettings SpeedPowerTrail;
     UFUNCTION(BlueprintCallable, Category="Combat|Charge")
     bool TryStartCharge(AActor* Target, const FChargeRunSettings& Settings);
     UFUNCTION(BlueprintCallable, Category="Combat|Charge")
@@ -79,6 +83,8 @@ private:
         FVector Impulse, const FHitResult& Hit);
     void Finish(EChargeRunEndReason Reason, bool bNotify = true);
     void LockDirection();
+    UPROPERTY(Transient)
+    TObjectPtr<USpeedPowerTrailComponent> ActiveTrail;
     TWeakObjectPtr<ACharacter> Character;
     TWeakObjectPtr<UCharacterMovementComponent> Movement;
     TWeakObjectPtr<AActor> ChargeTarget;

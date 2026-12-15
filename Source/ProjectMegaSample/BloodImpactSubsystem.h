@@ -44,6 +44,9 @@ private:
 
     TArray<FTimerHandle> HideTimers;
     TArray<TWeakObjectPtr<UDecalComponent>> Stains;
+    TArray<uint8> WallStainTiles;
+    TArray<uint8> FloorStainTiles;
+    int32 LastStainTile = INDEX_NONE;
     int32 NextSpray = 0;
     int32 NextStain = 0;
 };

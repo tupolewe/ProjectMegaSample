@@ -14,8 +14,9 @@ namespace BloodFX
 {
     constexpr int32 MaxSprays = 16;
     constexpr int32 MaxStains = 48;
-    // SM_BloodSpray contains 42 full-detail drops followed by 42 lighter ones.
-    constexpr int32 DropsPerUnit = 42;
+    // SM_BloodSpray has 144 drops. M_BloodSpray also draws one strand per group of eight.
+    constexpr int32 DropsPerUnit = 72;
+    constexpr float SprayLifetime = .54f; // Longest droplet lives for .51 s.
 }
 
 UBloodImpactSubsystem::UBloodImpactSubsystem()
@@ -101,8 +102,8 @@ void UBloodImpactSubsystem::Spray(const FVector& Point, const FVector& Direction
         Mesh->SetCastShadow(false);
         Mesh->SetReceivesDecals(false);
         Mesh->SetStaticMesh(SprayMesh);
-        // The source mesh has unit extents. Its vertices travel up to 200 cm in the shader.
-        Mesh->SetBoundsScale(220.f);
+        // The unit mesh expands in the shader. Include travel and gravity in the bounds.
+        Mesh->SetBoundsScale(290.f);
         Mesh->RegisterComponentWithWorld(GetWorld());
     }
     Mesh->SetWorldLocation(Point);
@@ -111,17 +112,40 @@ void UBloodImpactSubsystem::Spray(const FVector& Point, const FVector& Direction
     Mesh->SetCustomPrimitiveDataVector2(4, FVector2D(Count, FMath::FRand()));
     Mesh->SetVisibility(true);
     GetWorld()->GetTimerManager().SetTimer(HideTimers[Slot],
-        FTimerDelegate::CreateWeakLambda(Mesh, [Mesh]() { Mesh->SetVisibility(false); }), .46f, false);
+        FTimerDelegate::CreateWeakLambda(Mesh, [Mesh]() { Mesh->SetVisibility(false); }), BloodFX::SprayLifetime, false);
 }
 
 void UBloodImpactSubsystem::Stain(const FHitResult& Hit, float Diameter, float Lifetime)
 {
+    // The 4x4 atlas has two shared rows, a row of pools and a row of vertical drips.
+    const bool bWall = FMath::Abs(Hit.ImpactNormal.Z) < .55f;
+    TArray<uint8>& Tiles = bWall ? WallStainTiles : FloorStainTiles;
+    if (Tiles.IsEmpty())
+    {
+        Tiles.Reserve(12);
+        for (uint8 Index = 0; Index < 12; ++Index)
+        {
+            Tiles.Add(bWall && Index >= 8 ? Index + 4 : Index);
+        }
+    }
+    int32 Pick = FMath::RandHelper(Tiles.Num());
+    if (Tiles[Pick] == LastStainTile && Tiles.Num() > 1)
+    {
+        Pick = (Pick + 1) % Tiles.Num();
+    }
+    const uint8 Tile = Tiles[Pick];
+    Tiles.RemoveAtSwap(Pick, 1, EAllowShrinking::No);
+    LastStainTile = Tile;
+
     FRotator Rotation = (-Hit.ImpactNormal).Rotation();
-    Rotation.Roll = FMath::FRandRange(-180.f, 180.f);
+    // Local Z points up the wall at zero roll. Keep runs aligned with gravity.
+    Rotation.Roll = Tile >= 12 ? 0.f : FMath::FRandRange(-180.f, 180.f);
     const FVector Size(FMath::Clamp(Diameter * .075f, 1.f, 6.f), Diameter * .5f, Diameter * .5f);
     UDecalComponent* Decal = UGameplayStatics::SpawnDecalAtLocation(GetWorld(), StainMaterial,
         Size, Hit.ImpactPoint, Rotation, Lifetime);
     if (!Decal) return;
+    // M_BloodStain reads the UV offset from RG and the mirror flag from B.
+    Decal->SetDecalColor(FLinearColor((Tile % 4) * .25f, (Tile / 4) * .25f, FMath::RandBool() ? 1.f : 0.f));
     const float Fade = FMath::Min(2.f, Lifetime * .35f);
     Decal->SetFadeOut(Lifetime - Fade, Fade, false);
     Decal->SetFadeScreenSize(.006f);

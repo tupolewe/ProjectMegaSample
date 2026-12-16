@@ -38,13 +38,19 @@ source=json.loads((cache/'block_pose.json').read_text())
 def trans(t):return M.Translation(t[0])@Q(t[1]).to_matrix().to_4x4()
 ref={n:trans(v[0]) for n,v in source.items() if n!='socket'}
 idle={n:trans(v[1]) for n,v in source.items() if n!='socket'}
+game=json.loads((out/'idle_game.json').read_text())
+gamepose={n:trans(v) for n,v in game.items() if n in ref}
+for n in gamepose:
+ if n.startswith(('thumb','index','ring','middle','pinky')):
+  h='hand'+n[-2:]
+  idle[n]=idle[h]@gamepose[h].inverted()@gamepose[n]
 link=R['hand_r'].inverted()@ref['hand_r']@trans(source['socket'])
 def handframe(side):
  return axes(B['index_01'+side]-B['pinky_01'+side],B['middle_01'+side]-B['hand'+side])
 for side in ('_r','_l'):
  for a,b in [('clavicle','upperarm'),('upperarm','lowerarm'),('lowerarm','hand')]:children[a+side]=b+side
  for digit in ['index','middle','ring','pinky']:
-  for j,deg in enumerate([43,63,41] if side=='_r' else [43,63,41]):
+  for j,deg in enumerate([48,70,44] if side=='_r' else [43,63,41]):
    n=digit+'_0'+str(j+1)+side
    axis=R[n].to_quaternion().inverted()@handframe(side).col[2]
    P[n].rotation_quaternion=Q(axis,math.radians(deg*(1 if side=='_r' else -1)))
@@ -72,10 +78,17 @@ def take():
  return {b.name:(b.location.copy(),b.rotation_quaternion.copy()) for b in P}
 rest=take()
 print('idle',P['hand_r'].head,P['hand_l'].head)
-def solve(side,goal,rotation,pole):
+def solve(side,goal,rotation,pole,t=1):
  cl,U,L,H=[n+side for n in ('clavicle','upperarm','lowerarm','hand')]
  s=1 if side=='_l' else -1
+ cl_start=P[cl].rotation_quaternion.copy()
+ a0=gamepose[U].translation;b0=gamepose[L].translation
+ d0=unit(gamepose[H].translation-a0)
+ via=unit((b0-a0)-d0*d0.dot(b0-a0))
+ pole=via.lerp(unit(pole),t)
  move(cl,P[cl].head+V((s*12,-13,4)))
+ P[cl].rotation_quaternion=cl_start.slerp(P[cl].rotation_quaternion,t)
+ bpy.context.view_layer.update()
  A=P[U].head.copy();D=goal-A
  a=(B[U]-B[L]).length;b=(B[L]-B[H]).length
  length=min(D.length,a+b-.45);dir=D.normalized()
@@ -91,28 +104,54 @@ def solve(side,goal,rotation,pole):
  world(L,P[L].matrix.to_quaternion()@Q(local,axisAngle*.56))
  world(H,rotation@R[H].to_quaternion())
  palm=P['middle_01'+side].head-P[H].head
+ assert D.length-length<.05
  print('check',side,'reach error',round(D.length-length,2),'bend',round(math.degrees((P[H].head-P[L].head).angle(palm))),'pos',P[H].head,'elbow',P[L].head)
 def guard(roll=0,spin=0,phase=0):
  pose_idle()
  for n,q in fingers.items():P[n].rotation_quaternion=q
- axis=unit((-1,-.18,.216+.003*phase))
+ axis=unit((-1,-.18,.253+.003*phase))
  zz=unit(V((0,1,0))-axis*axis.y)
  basis=M((axis,zz.cross(axis),zz)).transposed()@M.Rotation(math.radians(roll),3,'X')
- stop=V((-8.2+.11*phase,-34+.12*phase,172.5+.24*phase))
+ stop=V((-11.65+.09*phase,-39.7+.10*phase,161.5+.16*phase))
  origin=stop-basis@V((17,0,2.7))
  wr=basis@link.to_3x3().inverted()
  goal=origin-wr@link.translation
- solve('_r',goal,wr.to_quaternion()@R['hand_r'].to_quaternion().inverted(),V((-.85,-.45,-1.15)))
+ solve('_r',goal,wr.to_quaternion()@R['hand_r'].to_quaternion().inverted(),V((-1.1,-.28,-1.05)))
  for n,q in fingers.items():
   P[n].rotation_quaternion=q
  anchor=origin+basis@V((34.3,0,4.9))
  left=axes(-axis,V((0,-1,0)))@M.Rotation(math.radians(spin),3,'Z')@M.Rotation(-.52,3,'X')
- solve('_l',anchor-left@V((3.1,7.75,0)),(left@handframe('_l').transposed()).to_quaternion(),V((.3,.7,-1)))
+ solve('_l',anchor-left@V((3.1,7.75,0)),(left@handframe('_l').transposed()).to_quaternion(),V((-.6,.5,-1)))
  for n,src in [('ik_hand_gun','hand_r'),('ik_hand_r','hand_r'),('ik_hand_l','hand_l')]:
   P[n].matrix=P[src].matrix@R[src].inverted()@R[n]
   bpy.context.view_layer.update()
  return take()
 
+pose_idle()
+def hands():
+ return [P['hand'+s].matrix.copy() for s in ('_r','_l')]
+begin=[gamepose[n]@ref[n].inverted()@R[n] for n in ('hand_r','hand_l')]
+guard(90,-53)
+finish=hands()
+def transition(t):
+
+ if t==1:return poses[0]
+ pose_idle()
+ def mix(a,b):
+  return M.Translation(a.translation.lerp(b.translation,t))@a.to_quaternion().slerp(b.to_quaternion(),t).to_matrix().to_4x4()
+ handle=M.Translation((17,0,2.7))
+ pivot=mix(begin[0]@link@handle,finish[0]@link@handle)
+ pivot.translation+=V((.5,-1.7,.5))*sin(pi*t)
+ right=pivot@handle.inverted()@link.inverted()
+ left=right@mix(begin[0].inverted()@begin[1],finish[0].inverted()@finish[1])
+ for s,m,pole in [('_r',right,(-1.1,-.28,-1.05)),('_l',left,(-.6,.5,-1))]:
+  solve(s,m.translation,m.to_quaternion()@R['hand'+s].to_quaternion().inverted(),V(pole),t)
+ for n,q in fingers.items():
+  P[n].rotation_quaternion=rest[n][1].slerp(q,min(1,t*1.35))
+ for n,src in [('ik_hand_gun','hand_r'),('ik_hand_r','hand_r'),('ik_hand_l','hand_l')]:
+  P[n].matrix=P[src].matrix@R[src].inverted()@R[n]
+  bpy.context.view_layer.update()
+ return take()
 poses=[guard(90,-53,i) for i in [0,1,-1]]
 rig.animation_data_clear()
 def blend(a,b,t):
@@ -125,11 +164,13 @@ def put(f,values):
   key(name,f)
   b.keyframe_insert('location',frame=f,group=name)
 def ease(t):return t*t*(3-2*t)
-for i in range(13):put(i+1,blend(rest,poses[0],ease(i/12)))
+starts=[transition(ease(i/12)) for i in range(13)]
+ends=[transition(ease((15-i)/15)) for i in range(1,16)]
+for i in range(13):put(i+1,starts[i])
 for i in range(1,97):
  wave=sin(i*2*pi/96)
  put(i+13,blend(poses[0],poses[1 if wave>=0 else 2],abs(wave)))
-for i in range(1,16):put(i+109,blend(poses[0],rest,ease(i/15)))
+for i in range(1,16):put(i+109,ends[i-1])
 for fc in rig.animation_data.action.fcurves:
  for kp in fc.keyframe_points:kp.interpolation='LINEAR'
 rig.animation_data.action.name='FP_Block'
@@ -173,7 +214,7 @@ prop.parent=rig;prop.parent_type='BONE';prop.parent_bone='hand_r'
 bpy.context.view_layer.update()
 prop.matrix_world=P['hand_r'].matrix@link@M.Scale(.2,4)
 sc.world=bpy.data.worlds.new('Studio');sc.world.color=(.045,.06,.085)
-bpy.ops.object.camera_add(location=(0,-12,168))
+bpy.ops.object.camera_add(location=(-5.146,-15.474,155.866))
 cam=sc.camera=bpy.context.object;cam.rotation_euler=(math.pi/2,0,math.pi);cam.data.angle=math.pi/2;cam.data.clip_start=1
 sc.render.engine='BLENDER_WORKBENCH'
 sh=sc.display.shading;sh.light='STUDIO';sh.color_type='MATERIAL';sh.show_cavity=True;sh.cavity_type='WORLD';sh.show_specular_highlight=True

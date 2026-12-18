@@ -38,6 +38,17 @@ namespace
     {
         return Source->GetRelativeTransform() * Mesh->GetSocketTransform(Source->GetAttachSocketName());
     }
+
+    // Apply reach after socket and weapon scale, preserving the original sweep direction.
+    void ExtendBladeTip(const UANS_ComboHitWindow& Window, FVector& Start, FVector& End)
+    {
+        if (Window.ExtraReach <= 0.f) return;
+        const FVector Extension = (End - Start).GetSafeNormal() * Window.ExtraReach;
+        if (Window.bUseMeshBounds && Window.bTipAtBoundsMin)
+            Start -= Extension;
+        else
+            End += Extension;
+    }
 }
 
 void UANS_ComboHitWindow::BranchingPointNotifyBegin(FBranchingPointNotifyPayload& Payload)
@@ -52,7 +63,7 @@ void UANS_ComboHitWindow::BranchingPointNotifyEnd(FBranchingPointNotifyPayload& 
 
 void UComboComponent::OpenContacts(const FBranchingPointNotifyPayload& Payload, UANS_ComboHitWindow* Window)
 {
-    if (!MatchesActiveMontage(Payload)) return;
+    if (!AllowsContactWindow(Payload)) return;
     ClearContacts();
     USkeletalMeshComponent* Mesh = ActiveMesh.Get();
     USkeletalMeshComponent* Source = nullptr;
@@ -92,6 +103,7 @@ void UComboComponent::OpenContacts(const FBranchingPointNotifyPayload& Payload, 
     const FTransform Previous = ContactTransform(Mesh, Source);
     PreviousStart = Previous.TransformPosition(LocalStart);
     PreviousEnd = Previous.TransformPosition(LocalEnd);
+    ExtendBladeTip(*Window, PreviousStart, PreviousEnd);
     PoseHandle = Mesh->RegisterOnBoneTransformsFinalizedDelegate(
         FOnBoneTransformsFinalizedMultiCast::FDelegate::CreateUObject(this, &UComboComponent::SampleContacts));
 }
@@ -133,8 +145,9 @@ void UComboComponent::SampleContacts()
     }
 
     const FTransform Current = ContactTransform(Mesh, Source);
-    const FVector Start = Current.TransformPosition(LocalStart);
-    const FVector End = Current.TransformPosition(LocalEnd);
+    FVector Start = Current.TransformPosition(LocalStart);
+    FVector End = Current.TransformPosition(LocalEnd);
+    ExtendBladeTip(*Window, Start, End);
     const float Radius = FMath::Max(1.f, Window->Radius);
     const int32 Intervals = FMath::Clamp(FMath::CeilToInt(FVector::Distance(Start, End) / (1.5 * Radius)), 1, 24);
     const FCollisionShape Shape = FCollisionShape::MakeSphere(Radius);

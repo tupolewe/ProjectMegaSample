@@ -195,6 +195,115 @@ bool FComboPlaybackTest::RunTest(const FString&)
     TestTrue(TEXT("Short window retains last sample for final pose"), Combo->bLastContactPose);
     Mesh->RefreshBoneTransforms();
     TestFalse(TEXT("Short window cleaned up"), Combo->PoseHandle.IsValid());
+    Combo->CancelCombo(0.f);
+    Advance(2);
+
+    // The katana tip is at bounds min. Verify world units even with a scaled socket.
+    TestTrue(TEXT("Reach playback"), Combo->RequestComboAttack());
+    Advance(8);
+    Mesh->RefreshBoneTransforms();
+    const FVector Tip = Combo->PreviousStart;
+    const FVector Grip = Combo->PreviousEnd;
+    const FVector Outward = (Tip - Grip).GetSafeNormal();
+    AActor* BeyondTip = SpawnBox(Tip + Outward * 25.0, ECC_Pawn);
+    AActor* BehindGrip = SpawnBox(Grip - Outward * 25.0, ECC_Pawn);
+    Mesh->RefreshBoneTransforms();
+    TestFalse(TEXT("Zero reach keeps original tip"), Combo->Contacted.Contains(BeyondTip));
+    Window->ExtraReach = 30.f;
+    Mesh->RefreshBoneTransforms();
+    TestTrue(TEXT("Extends tip by 30 world cm"), Combo->PreviousStart.Equals(Tip + Outward * 30.0, 0.01));
+    TestTrue(TEXT("Grip unchanged"), Combo->PreviousEnd.Equals(Grip, 0.01));
+    TestTrue(TEXT("Contact beyond original tip"), Combo->Contacted.Contains(BeyondTip));
+    TestFalse(TEXT("No extra reach behind grip"), Combo->Contacted.Contains(BehindGrip));
+    Combo->CancelCombo(0.f);
+    Advance(2);
+    Window->bUseMeshBounds = false;
+    Window->StartLocal = FVector::ZeroVector;
+    Window->EndLocal = FVector(100, 0, 0);
+    TestTrue(TEXT("Manual reach playback"), Combo->RequestComboAttack());
+    Advance(8);
+    const FTransform WeaponPose = Attachment->GetRelativeTransform() * Mesh->GetSocketTransform(Window->AttachmentSocket);
+    const FVector ManualEnd = WeaponPose.TransformPosition(Window->EndLocal);
+    const FVector ManualStart = WeaponPose.TransformPosition(Window->StartLocal);
+    TestTrue(TEXT("Manual base fixed at window open"), Combo->PreviousStart.Equals(ManualStart, 0.01));
+    TestTrue(TEXT("Manual tip extended at window open"), Combo->PreviousEnd.Equals(
+        ManualEnd + (ManualEnd - ManualStart).GetSafeNormal() * 30.0, 0.01));
+    Combo->CancelCombo(0.f);
+    Advance(2);
+
+    TestFalse(TEXT("Missing heavy asset"), Combo->StartHeavyAttack());
+    Combo->HeavyAttackMontage = First;
+    TestFalse(TEXT("Missing heavy sections"), Combo->StartHeavyAttack());
+    auto* HeavySource = LoadObject<UAnimMontage>(nullptr,
+        TEXT("/Game/Characters/Mannequins/Animations/FP_Trials/HeavyAttack/AM_FP_Heavy.AM_FP_Heavy"));
+    if (!TestNotNull(TEXT("AM_FP_Heavy"), HeavySource)) return false;
+    auto* Heavy = DuplicateObject<UAnimMontage>(HeavySource, GetTransientPackage(),
+        MakeUniqueObjectName(GetTransientPackage(), UAnimMontage::StaticClass(), TEXT("HeavyTest")));
+    Combo->HeavyAttackMontage = Heavy;
+    Heavy->Notifies.Reset();
+    const FName StartName(TEXT("Start")), HoldName(TEXT("Hold")), ReleaseName(TEXT("Release"));
+    if (!TestTrue(TEXT("Heavy sections"), Heavy->IsValidSectionName(StartName) &&
+        Heavy->IsValidSectionName(HoldName) && Heavy->IsValidSectionName(ReleaseName))) return false;
+    float RaiseStart, RaiseEnd, HoldStart, HoldEnd, ReleaseStart, ReleaseEnd;
+    Heavy->GetSectionStartAndEndTime(Heavy->GetSectionIndex(StartName), RaiseStart, RaiseEnd);
+    Heavy->GetSectionStartAndEndTime(Heavy->GetSectionIndex(HoldName), HoldStart, HoldEnd);
+    Heavy->GetSectionStartAndEndTime(Heavy->GetSectionIndex(ReleaseName), ReleaseStart, ReleaseEnd);
+    AddInfo(FString::Printf(TEXT("Heavy Start %.3f Hold %.3f Release %.3f End %.3f"),
+        RaiseStart, HoldStart, ReleaseStart, ReleaseEnd));
+    auto AddHeavyWindow = [Heavy](float Time)
+    {
+        FAnimNotifyEvent& Event = Heavy->Notifies.AddDefaulted_GetRef();
+        Event.NotifyStateClass = NewObject<UANS_ComboHitWindow>(Heavy);
+        Event.Link(Heavy, Time);
+        Event.EndLink.Link(Heavy, Time + 0.1f);
+        Event.SetDuration(0.1f);
+    };
+    // Deliberately misplaced notifies must be harmless in Start and Hold.
+    AddHeavyWindow(RaiseStart + 0.04f);
+    AddHeavyWindow(HoldStart + 0.04f);
+    AddHeavyWindow(ReleaseStart + 0.04f);
+    static_cast<UAnimSequenceBase*>(Heavy)->RefreshCacheData();
+
+    TestFalse(TEXT("Invalid heavy speed"), Combo->StartHeavyAttack(0.f));
+    TestTrue(TEXT("Heavy start"), Combo->StartHeavyAttack());
+    TestTrue(TEXT("Charging"), Combo->IsChargingHeavy() && Combo->IsAttacking());
+    TestFalse(TEXT("No duplicate charge"), Combo->StartHeavyAttack());
+    TestFalse(TEXT("No light during charge"), Combo->RequestComboAttack());
+    Advance(2);
+    TestTrue(TEXT("Early release accepted"), Combo->ReleaseHeavyAttack());
+    TestFalse(TEXT("No repeated release"), Combo->ReleaseHeavyAttack());
+    Advance(6);
+    TestTrue(TEXT("Finish raising before release"), Anim->Montage_GetCurrentSection(Heavy) == StartName);
+    TestFalse(TEXT("No contact in Start"), Combo->PoseHandle.IsValid());
+    Advance(FMath::RoundToInt((RaiseEnd - RaiseStart) * 100.f));
+    TestTrue(TEXT("Early release skips Hold"), Anim->Montage_GetCurrentSection(Heavy) == ReleaseName);
+    Mesh->RefreshBoneTransforms();
+    TestTrue(TEXT("Heavy release detects contact"), Combo->Contacted.Contains(AtEnd));
+    TestEqual(TEXT("Heavy hit has no light index"), Combo->ComboIndex, INDEX_NONE);
+    Advance(300);
+    TestFalse(TEXT("Heavy ends naturally"), Combo->IsAttacking() || Combo->PoseHandle.IsValid());
+
+    TestTrue(TEXT("Start another heavy"), Combo->StartHeavyAttack());
+    Advance(FMath::RoundToInt((RaiseEnd - RaiseStart + HoldEnd - HoldStart) * 100.f) + 8);
+    TestTrue(TEXT("Still holding after a full loop"), Combo->IsChargingHeavy() &&
+        Anim->Montage_GetCurrentSection(Heavy) == HoldName);
+    TestFalse(TEXT("No contact in Hold"), Combo->PoseHandle.IsValid());
+    TestTrue(TEXT("Release from loop"), Combo->ReleaseHeavyAttack());
+    TestTrue(TEXT("Immediate jump"), Anim->Montage_GetCurrentSection(Heavy) == ReleaseName);
+    TestFalse(TEXT("No light during release"), Combo->RequestComboAttack());
+    Advance(8);
+    Mesh->RefreshBoneTransforms();
+    TestTrue(TEXT("Contact on second release"), Combo->Contacted.Contains(AtEnd));
+    Combo->CancelCombo();
+    TestFalse(TEXT("Cancel clears heavy contacts"), Combo->PoseHandle.IsValid() || Combo->IsHeavyAttacking());
+    TestTrue(TEXT("Light after heavy"), Combo->RequestComboAttack());
+    TestFalse(TEXT("No heavy during light"), Combo->StartHeavyAttack());
+    Combo->CancelCombo();
+    TestTrue(TEXT("Heavy after light"), Combo->StartHeavyAttack(1.5f));
+    Anim->Montage_Play(First);
+    Advance(10);
+    TestFalse(TEXT("Interrupted charge reset"), Combo->IsAttacking() || Combo->ReleaseHeavyAttack());
+    TestTrue(TEXT("External montage preserved"), Anim->Montage_IsPlaying(First));
     return true;
 }
 #endif

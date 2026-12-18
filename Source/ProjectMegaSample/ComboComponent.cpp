@@ -5,6 +5,13 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/Character.h"
 
+namespace
+{
+    const FName HeavyStart(TEXT("Start"));
+    const FName HeavyHold(TEXT("Hold"));
+    const FName HeavyRelease(TEXT("Release"));
+}
+
 UComboComponent::UComboComponent()
 {
     PrimaryComponentTick.bCanEverTick = false;
@@ -14,6 +21,7 @@ bool UComboComponent::RequestComboAttack(float PlayRate)
 {
     if (bChangingStep || !FMath::IsFinite(PlayRate) || PlayRate <= 0.f) return false;
     if (!IsAttacking()) return PlayStep(0, PlayRate);
+    if (IsHeavyAttacking()) return false;
 
     if (!ActiveMesh.IsValid() || !ActiveAnim.IsValid() || ActiveMesh->GetAnimInstance() != ActiveAnim.Get())
     {
@@ -31,11 +39,42 @@ bool UComboComponent::RequestComboAttack(float PlayRate)
     return true;
 }
 
+bool UComboComponent::StartHeavyAttack(float PlayRate)
+{
+    if (bChangingStep || IsAttacking() || !FMath::IsFinite(PlayRate) || PlayRate <= 0.f) return false;
+    if (!IsValid(HeavyAttackMontage) || !HeavyAttackMontage->IsValidSectionName(HeavyStart) ||
+        !HeavyAttackMontage->IsValidSectionName(HeavyHold) || !HeavyAttackMontage->IsValidSectionName(HeavyRelease))
+        return false;
+    return PlayStep(INDEX_NONE, PlayRate);
+}
+
+bool UComboComponent::ReleaseHeavyAttack()
+{
+    if (bChangingStep || !IsChargingHeavy()) return false;
+    FAnimMontageInstance* Instance = ActiveAnim.IsValid() && ActiveMontage.IsValid()
+        ? ActiveAnim->GetActiveInstanceForMontage(ActiveMontage.Get()) : nullptr;
+    if (!Instance || Instance->GetInstanceID() != ActiveId || !ActiveMesh.IsValid() ||
+        ActiveMesh->GetAnimInstance() != ActiveAnim.Get())
+    {
+        Finish(true, false);
+        return false;
+    }
+
+    const FName Section = Instance->GetCurrentSection();
+    bHeavyReleaseRequested = true;
+    const bool bAccepted = Section == HeavyStart
+        ? Instance->SetNextSectionName(HeavyStart, HeavyRelease)
+        : Section == HeavyHold && Instance->JumpToSectionName(HeavyRelease);
+    if (!bAccepted) Finish(true, true, 0.1f);
+    return bAccepted;
+}
+
 bool UComboComponent::PlayStep(int32 Index, float PlayRate)
 {
     AActor* Owner = GetOwner();
-    if (!IsValid(Owner) || !AttackMontages.IsValidIndex(Index)) return false;
-    UAnimMontage* Montage = AttackMontages[Index];
+    const bool bHeavy = Index == INDEX_NONE;
+    if (!IsValid(Owner) || (!bHeavy && !AttackMontages.IsValidIndex(Index))) return false;
+    UAnimMontage* Montage = bHeavy ? HeavyAttackMontage.Get() : AttackMontages[Index].Get();
     if (!IsValid(Montage) || Montage->RateScale <= 0.f) return false;
 
     USkeletalMeshComponent* Mesh = IsAttacking() ? ActiveMesh.Get() : MeshOverride.Get();
@@ -60,11 +99,25 @@ bool UComboComponent::PlayStep(int32 Index, float PlayRate)
         // Montage_Play can synchronously interrupt the previous step. Later queued
         // callbacks are filtered by instance ID, even when reusing the same asset.
         TGuardValue<bool> Guard(bChangingStep, true);
-        if (Anim->Montage_Play(Montage, PlayRate, EMontagePlayReturnType::MontageLength, 0.f, true) <= 0.f)
+        float StartAt = 0.f;
+        if (bHeavy)
+        {
+            float SectionEnd;
+            Montage->GetSectionStartAndEndTime(Montage->GetSectionIndex(HeavyStart), StartAt, SectionEnd);
+        }
+        if (Anim->Montage_Play(Montage, PlayRate, EMontagePlayReturnType::MontageLength, StartAt, true) <= 0.f)
             return false;
 
         FAnimMontageInstance* Instance = Anim->GetActiveInstanceForMontage(Montage);
         if (!Instance) return false;
+        if (bHeavy)
+        {
+            // Routing belongs to this play only. Do not edit the shared montage asset.
+            Instance->SetNextSectionName(HeavyStart, HeavyHold);
+            Instance->SetNextSectionName(HeavyHold, HeavyHold);
+            Instance->SetNextSectionName(HeavyRelease, NAME_None);
+            Instance->bEnableAutoBlendOut = true;
+        }
         ActiveId = Instance->GetInstanceID();
         ActiveAnim = Anim;
         ActiveMesh = Mesh;
@@ -76,7 +129,8 @@ bool UComboComponent::PlayStep(int32 Index, float PlayRate)
         Instance->OnMontageBlendingOutStarted.BindUObject(this, &UComboComponent::HandleBlendOut, ActiveId);
         Instance->OnMontageEnded.BindUObject(this, &UComboComponent::HandleEnded, ActiveId);
     }
-    OnComboStepStarted.Broadcast(Index, Montage);
+    if (bHeavy) OnHeavyAttackStarted.Broadcast();
+    else OnComboStepStarted.Broadcast(Index, Montage);
     return true;
 }
 
@@ -91,9 +145,16 @@ bool UComboComponent::MatchesActiveMontage(const FBranchingPointNotifyPayload& P
     return Instance && Instance->GetInstanceID() == ActiveId;
 }
 
+bool UComboComponent::AllowsContactWindow(const FBranchingPointNotifyPayload& Payload) const
+{
+    if (!MatchesActiveMontage(Payload)) return false;
+    if (!IsHeavyAttacking()) return true;
+    return bHeavyReleaseRequested && ActiveAnim->Montage_GetCurrentSection(ActiveMontage.Get()) == HeavyRelease;
+}
+
 void UComboComponent::HandleWindow(const FBranchingPointNotifyPayload& Payload, bool bBuffer, bool bOpening)
 {
-    if (!MatchesActiveMontage(Payload)) return;
+    if (IsHeavyAttacking() || !MatchesActiveMontage(Payload)) return;
 
     const int32 Next = ComboIndex + 1;
     const bool bOpen = bOpening && AttackMontages.IsValidIndex(Next) && IsValid(AttackMontages[Next]);
@@ -146,6 +207,7 @@ void UComboComponent::CancelCombo(float BlendOutTime)
 void UComboComponent::Finish(bool bInterrupted, bool bStop, float BlendOutTime, bool bBroadcast)
 {
     if (!IsAttacking()) return;
+    const bool bWasHeavy = IsHeavyAttacking();
     UAnimInstance* Anim = ActiveAnim.Get();
     UAnimMontage* Montage = ActiveMontage.Get();
     const int32 PreviousId = ActiveId;
@@ -154,6 +216,7 @@ void UComboComponent::Finish(bool bInterrupted, bool bStop, float BlendOutTime, 
 
     ActiveId = INDEX_NONE;
     ComboIndex = INDEX_NONE;
+    bHeavyReleaseRequested = false;
     ClearWindows();
     ActiveMesh.Reset();
     ActiveAnim.Reset();
@@ -164,7 +227,9 @@ void UComboComponent::Finish(bool bInterrupted, bool bStop, float BlendOutTime, 
         const FAnimMontageInstance* Instance = Anim->GetActiveInstanceForMontage(Montage);
         if (Instance && Instance->GetInstanceID() == PreviousId) Anim->Montage_Stop(BlendOutTime, Montage);
     }
-    if (bBroadcast) OnComboFinished.Broadcast(bInterrupted);
+    if (!bBroadcast) return;
+    if (bWasHeavy) OnHeavyAttackFinished.Broadcast(bInterrupted);
+    else OnComboFinished.Broadcast(bInterrupted);
 }
 
 void UComboComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)

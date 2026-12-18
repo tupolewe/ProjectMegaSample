@@ -12,6 +12,7 @@ struct FBranchingPointNotifyPayload;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FComboStepStarted, int32, StepIndex, UAnimMontage*, Montage);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FComboFinished, bool, bInterrupted);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FHeavyAttackStarted);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FiveParams(FComboHitDetected, AActor*, HitActor, const FHitResult&, Hit,
     FVector, HitDirection, int32, StepIndex, float, DamageMultiplier);
 
@@ -28,6 +29,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Combo")
     TArray<TObjectPtr<UAnimMontage>> AttackMontages;
 
+    /** Separate montage with Start, Hold and Release sections. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Combo|Heavy")
+    TObjectPtr<UAnimMontage> HeavyAttackMontage;
+
     /** Optional mesh on the owner. Defaults to Character.Mesh, then the first skeletal mesh. */
     UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category="Combo")
     TObjectPtr<USkeletalMeshComponent> MeshOverride;
@@ -36,14 +41,30 @@ public:
     UFUNCTION(BlueprintCallable, Category="Combo")
     bool RequestComboAttack(float PlayRate = 1.f);
 
-    /** Discard pending input and stop only this component's montage instance. */
+    /** Call once when the hold threshold is reached. Only starts from idle. */
+    UFUNCTION(BlueprintCallable, Category="Combo|Heavy")
+    bool StartHeavyAttack(float PlayRate = 1.f);
+
+    /** Finish Start before Release, or immediately leave the Hold loop. */
+    UFUNCTION(BlueprintCallable, Category="Combo|Heavy")
+    bool ReleaseHeavyAttack();
+
+    /** Includes Start, Hold, Release and normal blend out. */
+    UFUNCTION(BlueprintPure, Category="Combo|Heavy")
+    bool IsHeavyAttacking() const { return IsAttacking() && ComboIndex == INDEX_NONE; }
+
+    /** True until ReleaseHeavyAttack accepts the release request. */
+    UFUNCTION(BlueprintPure, Category="Combo|Heavy")
+    bool IsChargingHeavy() const { return IsHeavyAttacking() && !bHeavyReleaseRequested; }
+
+    /** Cancel either kind of attack, including a held heavy, without requesting Release. */
     UFUNCTION(BlueprintCallable, Category="Combo")
     void CancelCombo(float BlendOutTime = 0.1f);
 
     UFUNCTION(BlueprintPure, Category="Combo")
-    bool IsAttacking() const { return ComboIndex != INDEX_NONE; }
+    bool IsAttacking() const { return ActiveId != INDEX_NONE; }
 
-    /** Zero-based. -1 while idle. */
+    /** Zero-based light step. -1 while idle or during a heavy attack. */
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Transient, Category="Combo")
     int32 ComboIndex = INDEX_NONE;
 
@@ -63,7 +84,13 @@ public:
     UPROPERTY(BlueprintAssignable, Category="Combo")
     FComboFinished OnComboFinished;
 
-    /** One contact per actor per notify window. Apply team checks and damage in the listener. */
+    UPROPERTY(BlueprintAssignable, Category="Combo|Heavy")
+    FHeavyAttackStarted OnHeavyAttackStarted;
+
+    UPROPERTY(BlueprintAssignable, Category="Combo|Heavy")
+    FComboFinished OnHeavyAttackFinished;
+
+    /** One contact per actor per notify window. StepIndex is -1 for heavy attacks. */
     UPROPERTY(BlueprintAssignable, Category="Combo|Contacts")
     FComboHitDetected OnComboHit;
 
@@ -76,6 +103,7 @@ private:
     friend class UANS_ComboHitWindow;
     friend class FComboPlaybackTest;
     bool MatchesActiveMontage(const FBranchingPointNotifyPayload& Payload) const;
+    bool AllowsContactWindow(const FBranchingPointNotifyPayload& Payload) const;
     void OpenContacts(const FBranchingPointNotifyPayload& Payload, UANS_ComboHitWindow* Window);
     void EndContacts(const FBranchingPointNotifyPayload& Payload, UANS_ComboHitWindow* Window);
     void SampleContacts();
@@ -96,6 +124,7 @@ private:
     int32 ActiveId = INDEX_NONE;
     float BufferedRate = 1.f;
     bool bChangingStep = false;
+    bool bHeavyReleaseRequested = false;
 
     // Notify assets can be shared by multiple actors. All mutable data belongs to this play.
     TWeakObjectPtr<UANS_ComboHitWindow> ContactWindow;

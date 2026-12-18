@@ -26,6 +26,14 @@ public:
     UPROPERTY(EditAnywhere, Category="Contact", meta=(EditCondition="!bUseMeshBounds", Units="cm"))
     FVector EndLocal = FVector(100, 0, 0);
 
+    /** Extra distance beyond the blade tip in world centimetres. Manual segments extend past End Local. */
+    UPROPERTY(EditAnywhere, Category="Contact", meta=(ClampMin="0", Units="cm"))
+    float ExtraReach = 0.f;
+
+    /** The katana points toward the negative end of the longest local axis. Disable for a positive-facing blade. */
+    UPROPERTY(EditAnywhere, AdvancedDisplay, Category="Contact", meta=(EditCondition="bUseMeshBounds"))
+    bool bTipAtBoundsMin = true;
+
     UPROPERTY(EditAnywhere, Category="Contact", meta=(ClampMin="1", Units="cm"))
     float Radius = 9.f;
 

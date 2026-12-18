@@ -87,6 +87,10 @@ public:
     UPROPERTY(BlueprintAssignable, Category="Combo|Heavy")
     FHeavyAttackStarted OnHeavyAttackStarted;
 
+    /** Fires once when the montage enters Release, even if the button was released during Start. */
+    UPROPERTY(BlueprintAssignable, Category="Combo|Heavy")
+    FHeavyAttackStarted OnHeavySwingStarted;
+
     UPROPERTY(BlueprintAssignable, Category="Combo|Heavy")
     FComboFinished OnHeavyAttackFinished;
 
@@ -111,6 +115,7 @@ private:
     void HandleWindow(const FBranchingPointNotifyPayload& Payload, bool bBuffer, bool bOpening);
     bool PlayStep(int32 Index, float PlayRate);
     void ClearWindows();
+    void HandleHeavySectionChanged(UAnimMontage* Montage, FName Section, bool bLooped, int32 InstanceId);
     void Finish(bool bInterrupted, bool bStop, float BlendOutTime = 0.f, bool bBroadcast = true);
     void HandleBlendOut(UAnimMontage* Montage, bool bInterrupted, int32 InstanceId);
     void HandleEnded(UAnimMontage* Montage, bool bInterrupted, int32 InstanceId);
@@ -125,6 +130,7 @@ private:
     float BufferedRate = 1.f;
     bool bChangingStep = false;
     bool bHeavyReleaseRequested = false;
+    bool bHeavySwingStarted = false;
 
     // Notify assets can be shared by multiple actors. All mutable data belongs to this play.
     TWeakObjectPtr<UANS_ComboHitWindow> ContactWindow;

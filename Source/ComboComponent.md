@@ -39,6 +39,12 @@ To wartości startowe do oceny w FPS przy Blend In i Blend Out około 0,06 s. Ok
 
 Niebieski bufor zapamiętuje jedno naciśnięcie do otwarcia zielonego okna. Zielone okno ma pierwszeństwo, więc krótkie nałożenie przedziałów eliminuje przerwę w obsłudze wejścia. Przesuń początek zielonego okna do pierwszej pozy pasującej do początku kolejnego ruchu. Jeśli przejście jest gwałtowne tylko przy późnym kliknięciu, przesuń koniec okna wcześniej.
 
+## Początek silnego cięcia
+
+W `BP_MainCharacter` zaznacz komponent `Combo` i w **Details → Events** dodaj **On Heavy Swing Started**. Zdarzenie uruchamia się raz przy wejściu montażu w sekcję `Release`. Możesz tu podłączyć dźwięk zamachu, smugę ostrza lub ruch gracza.
+
+**On Heavy Attack Started** oznacza początek podnoszenia broni. Jeśli gracz puści przycisk podczas `Start`, zamach nastąpi po dokończeniu tej sekcji. Z pętli `Hold` przejście jest natychmiastowe. Anulowanie przed cięciem nie wywołuje zdarzenia. Do potwierdzenia trafienia nadal służy **On Combo Hit**.
+
 ## Okno kontaktu w combo
 
 1. Na ścieżce Notifies każdego aktywnego montażu dodaj **Add Notify State → ANS_ComboHitWindow** (pomarańczowy). Umieść je w czasie właściwego ruchu, zwykle przed najwcześniejszym przejściem do następnego kroku. Unikaj identycznych czasów granic z innymi Branching Points. Używaj jednego aktywnego okna kontaktu naraz.

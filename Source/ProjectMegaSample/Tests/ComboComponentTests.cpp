@@ -264,6 +264,11 @@ bool FComboPlaybackTest::RunTest(const FString&)
     AddHeavyWindow(ReleaseStart + 0.04f);
     static_cast<UAnimSequenceBase*>(Heavy)->RefreshCacheData();
 
+    // A no-argument Blueprint listener gives us an observable signal without a test-only UCLASS.
+    auto* SwingProbe = NewObject<USceneComponent>(Character);
+    SwingProbe->RegisterComponent();
+    SwingProbe->Activate(true);
+    Combo->OnHeavySwingStarted.AddDynamic(SwingProbe, &USceneComponent::Deactivate);
     TestFalse(TEXT("Invalid heavy speed"), Combo->StartHeavyAttack(0.f));
     TestTrue(TEXT("Heavy start"), Combo->StartHeavyAttack());
     TestTrue(TEXT("Charging"), Combo->IsChargingHeavy() && Combo->IsAttacking());
@@ -275,8 +280,11 @@ bool FComboPlaybackTest::RunTest(const FString&)
     Advance(6);
     TestTrue(TEXT("Finish raising before release"), Anim->Montage_GetCurrentSection(Heavy) == StartName);
     TestFalse(TEXT("No contact in Start"), Combo->PoseHandle.IsValid());
+    TestTrue(TEXT("Early input waits for Release"), SwingProbe->IsActive());
     Advance(FMath::RoundToInt((RaiseEnd - RaiseStart) * 100.f));
     TestTrue(TEXT("Early release skips Hold"), Anim->Montage_GetCurrentSection(Heavy) == ReleaseName);
+    TestFalse(TEXT("Swing event at Start to Release"), SwingProbe->IsActive());
+    SwingProbe->Activate(true);
     Mesh->RefreshBoneTransforms();
     TestTrue(TEXT("Heavy release detects contact"), Combo->Contacted.Contains(AtEnd));
     TestEqual(TEXT("Heavy hit has no light index"), Combo->ComboIndex, INDEX_NONE);
@@ -288,8 +296,13 @@ bool FComboPlaybackTest::RunTest(const FString&)
     TestTrue(TEXT("Still holding after a full loop"), Combo->IsChargingHeavy() &&
         Anim->Montage_GetCurrentSection(Heavy) == HoldName);
     TestFalse(TEXT("No contact in Hold"), Combo->PoseHandle.IsValid());
+    TestTrue(TEXT("No repeat or swing while holding"), SwingProbe->IsActive());
     TestTrue(TEXT("Release from loop"), Combo->ReleaseHeavyAttack());
     TestTrue(TEXT("Immediate jump"), Anim->Montage_GetCurrentSection(Heavy) == ReleaseName);
+    TestFalse(TEXT("Swing event at Hold to Release"), SwingProbe->IsActive());
+    SwingProbe->Activate(true);
+    Anim->Montage_JumpToSection(ReleaseName, Heavy);
+    TestTrue(TEXT("No second swing for same attack"), SwingProbe->IsActive());
     TestFalse(TEXT("No light during release"), Combo->RequestComboAttack());
     Advance(8);
     Mesh->RefreshBoneTransforms();
@@ -304,6 +317,8 @@ bool FComboPlaybackTest::RunTest(const FString&)
     Advance(10);
     TestFalse(TEXT("Interrupted charge reset"), Combo->IsAttacking() || Combo->ReleaseHeavyAttack());
     TestTrue(TEXT("External montage preserved"), Anim->Montage_IsPlaying(First));
+    TestTrue(TEXT("No swing on light or interrupted charge"), SwingProbe->IsActive());
+    Combo->OnHeavySwingStarted.RemoveDynamic(SwingProbe, &USceneComponent::Deactivate);
     return true;
 }
 #endif

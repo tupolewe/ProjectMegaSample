@@ -117,6 +117,8 @@ bool UComboComponent::PlayStep(int32 Index, float PlayRate)
             Instance->SetNextSectionName(HeavyHold, HeavyHold);
             Instance->SetNextSectionName(HeavyRelease, NAME_None);
             Instance->bEnableAutoBlendOut = true;
+            Instance->OnMontageSectionChanged.BindUObject(this, &UComboComponent::HandleHeavySectionChanged,
+                Instance->GetInstanceID());
         }
         ActiveId = Instance->GetInstanceID();
         ActiveAnim = Anim;
@@ -182,6 +184,15 @@ void UComboComponent::ClearWindows()
     BufferedRate = 1.f;
 }
 
+void UComboComponent::HandleHeavySectionChanged(UAnimMontage* Montage, FName Section, bool, int32 InstanceId)
+{
+    if (InstanceId != ActiveId || Montage != ActiveMontage.Get() || Section != HeavyRelease ||
+        !IsHeavyAttacking() || !bHeavyReleaseRequested || bHeavySwingStarted) return;
+
+    bHeavySwingStarted = true;
+    OnHeavySwingStarted.Broadcast();
+}
+
 void UComboComponent::HandleBlendOut(UAnimMontage* Montage, bool bInterrupted, int32 InstanceId)
 {
     if (bChangingStep || InstanceId != ActiveId) return;
@@ -217,6 +228,7 @@ void UComboComponent::Finish(bool bInterrupted, bool bStop, float BlendOutTime, 
     ActiveId = INDEX_NONE;
     ComboIndex = INDEX_NONE;
     bHeavyReleaseRequested = false;
+    bHeavySwingStarted = false;
     ClearWindows();
     ActiveMesh.Reset();
     ActiveAnim.Reset();

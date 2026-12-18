@@ -1,4 +1,9 @@
 #include "ParryComponent.h"
+#include "ANS_MeleeParryWindow.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "DrawDebugHelpers.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "UObject/UnrealType.h"
@@ -93,33 +98,40 @@ void UParryComponent::StopBlock()
 }
 
 int32 UParryComponent::RegisterIncomingAttack(AActor* Source, float BaseAmount, bool bCanBeBlocked,
-    bool bCanBeParried, float DelayOverride)
+    bool bCanBeParried, float DelayOverride, float ParryStartDelayOverride, float PerfectParryWindowOverride)
 {
-    return QueueContact(Source, BaseAmount, bCanBeBlocked, bCanBeParried, DelayOverride, FInstancedStruct());
+    return QueueContact(Source, BaseAmount, bCanBeBlocked, bCanBeParried, DelayOverride,
+        ParryStartDelayOverride, PerfectParryWindowOverride, FInstancedStruct());
 }
 
 int32 UParryComponent::RegisterIncomingAttackFromDamageInfo(AActor* Source, const FInstancedStruct& DamageInfo,
-    float DelayOverride)
+    float DelayOverride, float ParryStartDelayOverride, float PerfectParryWindowOverride)
 {
     if (!DamageInfo.IsValid()) return INDEX_NONE;
     const FParryDamageFields Fields(DamageInfo.GetScriptStruct());
     if (!Fields.IsValid()) return INDEX_NONE;
     const uint8* Data = DamageInfo.GetMemory();
     return QueueContact(Source, Fields.ReadAmount(Data), Fields.Block->GetPropertyValue_InContainer(Data),
-        Fields.Parry->GetPropertyValue_InContainer(Data), DelayOverride, DamageInfo);
+        Fields.Parry->GetPropertyValue_InContainer(Data), DelayOverride,
+        ParryStartDelayOverride, PerfectParryWindowOverride, DamageInfo);
 }
 
 int32 UParryComponent::QueueContact(AActor* Source, float BaseAmount, bool bCanBeBlocked,
-    bool bCanBeParried, float DelayOverride, const FInstancedStruct& DamageInfo)
+    bool bCanBeParried, float DelayOverride, float ParryStartDelayOverride,
+    float PerfectParryWindowOverride, const FInstancedStruct& DamageInfo)
 {
     if (!GetWorld() || !IsRegistered() || !FMath::IsFinite(BaseAmount) || BaseAmount < 0.f ||
-        !FMath::IsFinite(DelayOverride) || LastId == MAX_int32) return INDEX_NONE;
+        !FMath::IsFinite(DelayOverride) || !FMath::IsFinite(ParryStartDelayOverride) ||
+        !FMath::IsFinite(PerfectParryWindowOverride) || LastId == MAX_int32) return INDEX_NONE;
 
+    // Snapshot the deadlines once. Concurrent attacks never change each other's timing.
     const double Now = GetWorld()->GetTimeSeconds();
     const float Delay = DelayOverride < 0.f ? FMath::Max(0.f, HitDelay) : DelayOverride;
+    const float StartDelay = ParryStartDelayOverride < 0.f ? FMath::Max(0.f, ParryStartDelay) : ParryStartDelayOverride;
+    const float Window = PerfectParryWindowOverride < 0.f ? PerfectParryWindow : PerfectParryWindowOverride;
     const double Due = Now + Delay;
-    const double Opens = FMath::Max(Now + FMath::Max(0.f, ParryStartDelay), Due - PerfectParryWindow);
-    const bool bEligible = bCanBeParried && PerfectParryWindow > 0.f && Opens <= Due;
+    const double Opens = FMath::Max(Now + StartDelay, Due - Window);
+    const bool bEligible = bCanBeParried && Window > 0.f && Opens <= Due;
     const int32 Id = ++LastId;
     // Keep equal deadlines in registration order. A later registration may be due sooner.
     int32 Index = Pending.Num();
@@ -129,16 +141,141 @@ int32 UParryComponent::QueueContact(AActor* Source, float BaseAmount, bool bCanB
     return Id;
 }
 
+bool UParryComponent::FMeleeWindup::GetTimeToImpact(double& Remaining) const
+{
+    USkeletalMeshComponent* AttackerMesh = Mesh.Get();
+    UAnimInstance* Playback = Anim.Get();
+    if (!AttackerMesh || !AttackerMesh->IsRegistered() || !Playback || !Source.IsValid() ||
+        AttackerMesh->GetOwner() != Source.Get() || AttackerMesh->GetAnimInstance() != Playback) return false;
+    const FAnimMontageInstance* Instance = Playback->GetMontageInstanceForID(InstanceId);
+    if (!Instance || !Instance->IsActive() || !Instance->IsPlaying()) return false;
+    const float Position = Instance->GetPosition();
+    const float Rate = Instance->GetPlayRate() * Instance->Montage->RateScale *
+        AttackerMesh->GlobalAnimRateScale * Source->CustomTimeDilation;
+    if (Position < BeginPosition - KINDA_SMALL_NUMBER || Position > ExpirePosition ||
+        Rate <= 0.f || !FMath::IsFinite(Rate)) return false;
+    Remaining = FMath::Max(0.f, ImpactPosition - Position) / Rate;
+    return true;
+}
+
+void UParryComponent::FMeleeWindup::SetTiming(FPendingContact& Contact, double Due) const
+{
+    Contact.Id = Id;
+    Contact.Source = Source;
+    Contact.Due = Due;
+    Contact.Opens = FMath::Max(EarliestPress, Due - Window);
+    Contact.bBlockable = bBlockable;
+    Contact.bParryable = Window > 0.f && Contact.Opens <= Due + ParryTimeTolerance;
+}
+
+void UParryComponent::BeginMeleeAttack(USkeletalMeshComponent* Mesh, int32 InstanceId,
+    const FAnimNotifyEvent& Event, const UANS_MeleeParryWindow& Window)
+{
+    if (!IsRegistered() || !GetWorld() || LastId == MAX_int32 || !IsValid(Mesh) ||
+        Mesh->GetWorld() != GetWorld() || Mesh->GetOwner() == GetOwner()) return;
+
+    FMeleeWindup Strike;
+    Strike.Mesh = Mesh;
+    Strike.Anim = Mesh->GetAnimInstance();
+    Strike.Source = Mesh->GetOwner();
+    Strike.InstanceId = InstanceId;
+    Strike.StrikeKey = Window.StrikeKey;
+    Strike.BeginPosition = Event.GetTriggerTime();
+    Strike.ImpactPosition = Event.GetEndTriggerTime();
+    Strike.ExpirePosition = Strike.ImpactPosition + FMath::Max(0.f, Window.ConfirmationDuration);
+    const float Start = Window.ParryStartDelay < 0.f ? ParryStartDelay : Window.ParryStartDelay;
+    Strike.EarliestPress = GetWorld()->GetTimeSeconds() + FMath::Max(0.f, Start);
+    Strike.Window = Window.bCanBeParried ?
+        (Window.PerfectParryWindow < 0.f ? PerfectParryWindow : Window.PerfectParryWindow) : 0.f;
+    Strike.ReflectMultiplier = Window.ReflectDamageMultiplier < 0.f ? ReflectDamageMultiplier : Window.ReflectDamageMultiplier;
+    Strike.bBlockable = Window.bCanBeBlocked;
+    Strike.bDrawDebug = Window.bDrawDebug;
+    double Remaining;
+    if (!Strike.GetTimeToImpact(Remaining)) return;
+
+    // A new swing replaces only the previous swing on the same attacker's channel.
+    MeleeWindups.RemoveAllSwap([&](const FMeleeWindup& Other)
+    {
+        return Other.Mesh == Strike.Mesh && Other.StrikeKey == Strike.StrikeKey;
+    });
+    Strike.Id = ++LastId;
+    MeleeWindups.Add(Strike);
+    UpdateTickState();
+    if (Strike.bDrawDebug)
+        UE_LOG(LogTemp, Display, TEXT("Melee parry #%d: %s -> %s, key %s, expected impact in %.3f s"),
+            Strike.Id, *GetNameSafe(Strike.Source.Get()), *GetNameSafe(GetOwner()), *Strike.StrikeKey.ToString(), Remaining);
+}
+
+int32 UParryComponent::GetPendingMeleeAttackId(USkeletalMeshComponent* AttackerMesh, FName StrikeKey) const
+{
+    if (!IsValid(AttackerMesh)) return INDEX_NONE;
+    double Remaining;
+    for (const FMeleeWindup& Strike : MeleeWindups)
+        if (Strike.Mesh.Get() == AttackerMesh && Strike.StrikeKey == StrikeKey && Strike.GetTimeToImpact(Remaining))
+            return Strike.Id;
+    return INDEX_NONE;
+}
+
+bool UParryComponent::ConfirmIncomingAttack(int32 AttackId, const FInstancedStruct& DamageInfo, const FHitResult& HitResult)
+{
+    if (!IsRegistered() || !GetWorld() || AttackId <= 0 || !DamageInfo.IsValid() ||
+        !IsValid(GetOwner()) || HitResult.GetActor() != GetOwner()) return false;
+    const FParryDamageFields Fields(DamageInfo.GetScriptStruct());
+    if (!Fields.IsValid()) return false;
+    const uint8* Data = DamageInfo.GetMemory();
+    const float Amount = Fields.ReadAmount(Data);
+    if (!FMath::IsFinite(Amount) || Amount < 0.f) return false;
+
+    // Respect older ranged deadlines. Listeners can cancel an attack, so look up the ID afterwards.
+    const double Now = GetWorld()->GetTimeSeconds();
+    ResolveDue(Now, true);
+    if (!IsValid(this) || !IsRegistered()) return false;
+    const int32 Index = MeleeWindups.IndexOfByPredicate([AttackId](const FMeleeWindup& S) { return S.Id == AttackId; });
+    if (Index == INDEX_NONE) return false;
+    const FMeleeWindup Strike = MeleeWindups[Index];
+    MeleeWindups.RemoveAtSwap(Index);
+    UpdateTickState();
+    double Remaining;
+    if (!Strike.GetTimeToImpact(Remaining)) return false;
+
+    FPendingContact Contact;
+    Strike.SetTiming(Contact, Now);
+    Contact.Amount = Amount;
+    Contact.bBlockable &= Fields.Block->GetPropertyValue_InContainer(Data);
+    Contact.bParryable &= Fields.Parry->GetPropertyValue_InContainer(Data);
+    Contact.DamageInfo = DamageInfo;
+    for (TFieldIterator<FStructProperty> It(DamageInfo.GetScriptStruct()); It; ++It)
+    {
+        if (It->Struct == FHitResult::StaticStruct() && DamageInfo.GetScriptStruct()->GetAuthoredNameForField(*It) == TEXT("HitResult"))
+        {
+            *It->ContainerPtrToValuePtr<FHitResult>(Contact.DamageInfo.GetMutableMemory()) = HitResult;
+            break;
+        }
+    }
+#if ENABLE_DRAW_DEBUG
+    if (Strike.bDrawDebug) DrawDebugPoint(GetWorld(), HitResult.ImpactPoint, 15.f, FColor::Green, false, 0.5f);
+#endif
+    ResolveContact(MoveTemp(Contact), Strike.ReflectMultiplier);
+    return true;
+}
+
+void UParryComponent::UpdateTickState()
+{
+    SetComponentTickEnabled(!Pending.IsEmpty() || !MeleeWindups.IsEmpty());
+}
+
 bool UParryComponent::CancelIncomingAttack(int32 AttackId)
 {
-    const int32 Removed = Pending.RemoveAll([AttackId](const FPendingContact& C) { return C.Id == AttackId; });
-    if (Pending.IsEmpty()) SetComponentTickEnabled(false);
+    int32 Removed = Pending.RemoveAll([AttackId](const FPendingContact& C) { return C.Id == AttackId; });
+    Removed += MeleeWindups.RemoveAllSwap([AttackId](const FMeleeWindup& S) { return S.Id == AttackId; });
+    UpdateTickState();
     return Removed != 0;
 }
 
 void UParryComponent::ResetParry()
 {
     Pending.Reset();
+    MeleeWindups.Reset();
     bParriedThisHold = false;
     SetComponentTickEnabled(false);
     bHeld = false;
@@ -146,8 +283,16 @@ void UParryComponent::ResetParry()
     PressTime = NextPressTime = 0.0;
 }
 
-const UParryComponent::FPendingContact* UParryComponent::FindContact(int32 Id) const
+const UParryComponent::FPendingContact* UParryComponent::FindContact(int32 Id, FPendingContact& MeleePreview) const
 {
+    for (const FMeleeWindup& Strike : MeleeWindups)
+    {
+        if (Strike.Id != Id) continue;
+        double Remaining;
+        if (!GetWorld() || !Strike.GetTimeToImpact(Remaining)) return nullptr;
+        Strike.SetTiming(MeleePreview, GetWorld()->GetTimeSeconds() + Remaining);
+        return &MeleePreview;
+    }
     return Pending.FindByPredicate([Id](const FPendingContact& C) { return C.Id == Id; });
 }
 
@@ -163,24 +308,56 @@ EParryOutcome UParryComponent::Predict(const FPendingContact& C) const
 
 bool UParryComponent::EvaluateBlock(int32 AttackId, EParryOutcome& PredictedOutcome) const
 {
-    const FPendingContact* C = FindContact(AttackId);
+    FPendingContact Preview;
+    const FPendingContact* C = FindContact(AttackId, Preview);
     PredictedOutcome = C ? Predict(*C) : EParryOutcome::BlockFailed;
     return C != nullptr;
 }
 
 float UParryComponent::GetParryRemainingTime(int32 AttackId) const
 {
-    const FPendingContact* C = FindContact(AttackId);
+    FPendingContact Preview;
+    const FPendingContact* C = FindContact(AttackId, Preview);
     return C && C->bParryable && GetWorld()
         ? static_cast<float>(FMath::Max(0.0, C->Due - GetWorld()->GetTimeSeconds())) : 0.f;
 }
 
 bool UParryComponent::IsParryWindowOpen(int32 AttackId) const
 {
-    const FPendingContact* C = FindContact(AttackId);
+    FPendingContact Preview;
+    const FPendingContact* C = FindContact(AttackId, Preview);
     if (!C || !C->bParryable || !GetWorld()) return false;
     const double Now = GetWorld()->GetTimeSeconds();
     return Now + ParryTimeTolerance >= C->Opens && Now <= C->Due + ParryTimeTolerance;
+}
+
+void UParryComponent::ResolveContact(FPendingContact&& C, float ReflectMultiplier)
+{
+    FParryResolution Result;
+    Result.AttackId = C.Id;
+    Result.Source = C.Source.Get();
+    Result.Outcome = Predict(C);
+    switch (Result.Outcome)
+    {
+    case EParryOutcome::PerfectParry:
+        bFreshPress = false;
+        bParriedThisHold = true;
+        NextPressTime = C.Due + FMath::Max(0.f, ParryCooldown);
+        Result.ReflectedAmount = C.Amount * FMath::Max(0.f, ReflectMultiplier);
+        break;
+    case EParryOutcome::NormalBlock:
+        Result.IncomingAmount = C.Amount * FMath::Clamp(BlockDamageMultiplier, 0.f, 1.f);
+        break;
+    case EParryOutcome::BlockFailed:
+        Result.IncomingAmount = C.Amount;
+        break;
+    }
+    FillParryPayload(Result, MoveTemp(C.DamageInfo));
+    if (Result.Outcome == EParryOutcome::PerfectParry) OnPerfectParry.Broadcast(Result);
+    else if (Result.Outcome == EParryOutcome::NormalBlock) OnNormalBlock.Broadcast(Result);
+    else OnBlockFailed.Broadcast(Result);
+    if (!IsValid(this) || !IsRegistered()) return;
+    OnResolvedNative.Broadcast(Result);
 }
 
 void UParryComponent::ResolveDue(double Now, bool bIncludeNow)
@@ -194,40 +371,29 @@ void UParryComponent::ResolveDue(double Now, bool bIncludeNow)
     {
         FPendingContact C = MoveTemp(Pending[0]);
         Pending.RemoveAt(0, 1, EAllowShrinking::No);
-        FParryResolution Result;
-        Result.AttackId = C.Id;
-        Result.Source = C.Source.Get();
-        Result.Outcome = Predict(C);
-        switch (Result.Outcome)
-        {
-        case EParryOutcome::PerfectParry:
-            bFreshPress = false;
-            bParriedThisHold = true;
-            NextPressTime = C.Due + FMath::Max(0.f, ParryCooldown);
-            Result.ReflectedAmount = C.Amount * FMath::Max(0.f, ReflectDamageMultiplier);
-            break;
-        case EParryOutcome::NormalBlock:
-            Result.IncomingAmount = C.Amount * FMath::Clamp(BlockDamageMultiplier, 0.f, 1.f);
-            break;
-        case EParryOutcome::BlockFailed:
-            Result.IncomingAmount = C.Amount;
-            break;
-        }
-        FillParryPayload(Result, MoveTemp(C.DamageInfo));
-        if (Result.Outcome == EParryOutcome::PerfectParry) OnPerfectParry.Broadcast(Result);
-        else if (Result.Outcome == EParryOutcome::NormalBlock) OnNormalBlock.Broadcast(Result);
-        else OnBlockFailed.Broadcast(Result);
-        if (!IsValid(this) || !IsRegistered()) return;
-        OnResolvedNative.Broadcast(Result);
+        ResolveContact(MoveTemp(C), ReflectDamageMultiplier);
         if (!IsValid(this) || !IsRegistered()) return;
     }
-    if (Pending.IsEmpty()) SetComponentTickEnabled(false);
+    UpdateTickState();
 }
 
 void UParryComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* Tick)
 {
     Super::TickComponent(DeltaTime, TickType, Tick);
-    if (GetWorld()) ResolveDue(GetWorld()->GetTimeSeconds(), true);
+    if (!GetWorld()) return;
+    if (!MeleeWindups.IsEmpty())
+    {
+        MeleeWindups.RemoveAllSwap([](const FMeleeWindup& Strike)
+        {
+            double Remaining;
+            if (Strike.GetTimeToImpact(Remaining)) return false;
+            if (Strike.bDrawDebug)
+                UE_LOG(LogTemp, Display, TEXT("Melee parry #%d expired without contact"), Strike.Id);
+            return true;
+        });
+        if (MeleeWindups.IsEmpty()) UpdateTickState();
+    }
+    ResolveDue(GetWorld()->GetTimeSeconds(), true);
 }
 
 void UParryComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)

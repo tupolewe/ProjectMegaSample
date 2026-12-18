@@ -5,6 +5,11 @@
 #include "StructUtils/InstancedStruct.h"
 #include "ParryComponent.generated.h"
 
+class UANS_MeleeParryWindow;
+class UAnimInstance;
+class USkeletalMeshComponent;
+struct FAnimNotifyEvent;
+
 UENUM(BlueprintType)
 enum class EParryOutcome : uint8
 {
@@ -34,7 +39,7 @@ struct PROJECTMEGASAMPLE_API FParryResolution
     UPROPERTY(BlueprintReadOnly, Category="Parry")
     float ReflectedAmount = 0.f;
 
-    /** Unmodified snapshot supplied by Register Incoming Attack From Damage Info. */
+    /** Original damage payload. Confirmed melee contacts include the actual trace hit. */
     UPROPERTY(BlueprintReadOnly, Category="Parry")
     FInstancedStruct DamageInfo;
 
@@ -110,16 +115,33 @@ public:
     UFUNCTION(BlueprintPure, Category="Parry")
     bool IsBlocking() const { return bHeld; }
 
-    /** Returns an ID unique to this component or -1 on failure. Negative delay uses HitDelay.
-     * Even a zero delay is queued, so the caller can store context under the returned ID. */
+    /** Returns an ID unique to this component or -1 on failure. Even zero delay is queued.
+     * @param DelayOverride Seconds to impact. Negative uses Hit Delay.
+     * @param ParryStartDelayOverride Earliest perfect press in seconds after registration. Negative uses Parry Start Delay.
+     * @param PerfectParryWindowOverride Seconds before impact for a perfect press. Negative uses Perfect Parry Window, zero disables it for this hit.
+     */
     UFUNCTION(BlueprintCallable, Category="Parry")
     int32 RegisterIncomingAttack(AActor* Source, float BaseAmount, bool bCanBeBlocked = true,
-        bool bCanBeParried = true, float DelayOverride = -1.f);
+        bool bCanBeParried = true, float DelayOverride = -1.f,
+        float ParryStartDelayOverride = -1.f, float PerfectParryWindowOverride = -1.f);
 
-    /** Wrap S_DamageInfo with Make Instanced Struct. Returns -1 for invalid or incompatible data. */
+    /** Wrap S_DamageInfo with Make Instanced Struct. Returns -1 for invalid or incompatible data.
+     * @param DelayOverride Seconds to impact. Negative uses Hit Delay.
+     * @param ParryStartDelayOverride Earliest perfect press in seconds after registration. Negative uses Parry Start Delay.
+     * @param PerfectParryWindowOverride Seconds before impact for a perfect press. Negative uses Perfect Parry Window, zero disables it for this hit.
+     */
     UFUNCTION(BlueprintCallable, Category="Parry")
     int32 RegisterIncomingAttackFromDamageInfo(AActor* Source, const FInstancedStruct& DamageInfo,
-        float DelayOverride = -1.f);
+        float DelayOverride = -1.f, float ParryStartDelayOverride = -1.f, float PerfectParryWindowOverride = -1.f);
+
+    /** Look up the windup on this defender using the attacking hitbox's Mesh Comp and optional Strike Key. */
+    UFUNCTION(BlueprintPure, Category="Parry|Melee")
+    int32 GetPendingMeleeAttackId(USkeletalMeshComponent* AttackerMesh, FName StrikeKey = NAME_None) const;
+
+    /** Resolve once at trace time. Pass Make Instanced Struct (S_DamageInfo) and the original Out Hit.
+     * False means no resolution. Do not apply a second hit after a rejection. */
+    UFUNCTION(BlueprintCallable, Category="Parry|Melee")
+    bool ConfirmIncomingAttack(int32 AttackId, const FInstancedStruct& DamageInfo, const FHitResult& HitResult);
 
     UFUNCTION(BlueprintCallable, Category="Parry")
     bool CancelIncomingAttack(int32 AttackId);
@@ -155,12 +177,40 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    friend class UANS_MeleeParryWindow;
     using FPendingContact = FParryPendingContact;
-    int32 QueueContact(AActor* Source, float BaseAmount, bool bCanBeBlocked,
-        bool bCanBeParried, float DelayOverride, const FInstancedStruct& DamageInfo);
+    // Unconfirmed melee contacts cannot become damage just because a deadline passed.
+    struct FMeleeWindup
+    {
+        int32 Id = INDEX_NONE;
+        TWeakObjectPtr<USkeletalMeshComponent> Mesh;
+        TWeakObjectPtr<UAnimInstance> Anim;
+        TWeakObjectPtr<AActor> Source;
+        int32 InstanceId = INDEX_NONE;
+        FName StrikeKey;
+        float BeginPosition = 0.f;
+        float ImpactPosition = 0.f;
+        float ExpirePosition = 0.f;
+        double EarliestPress = 0.;
+        float Window = 0.f;
+        float ReflectMultiplier = 0.f;
+        bool bBlockable = false;
+        bool bDrawDebug = false;
 
-    const FPendingContact* FindContact(int32 Id) const;
+        bool GetTimeToImpact(double& Remaining) const;
+        void SetTiming(FPendingContact& Contact, double Due) const;
+    };
+    TArray<FMeleeWindup> MeleeWindups;
+    void BeginMeleeAttack(USkeletalMeshComponent* Mesh, int32 InstanceId,
+        const FAnimNotifyEvent& Event, const UANS_MeleeParryWindow& Window);
+    void UpdateTickState();
+    int32 QueueContact(AActor* Source, float BaseAmount, bool bCanBeBlocked,
+        bool bCanBeParried, float DelayOverride, float ParryStartDelayOverride,
+        float PerfectParryWindowOverride, const FInstancedStruct& DamageInfo);
+
+    const FPendingContact* FindContact(int32 Id, FPendingContact& MeleePreview) const;
     EParryOutcome Predict(const FPendingContact& Contact) const;
+    void ResolveContact(FPendingContact&& Contact, float ReflectMultiplier);
     void ResolveDue(double Now, bool bIncludeNow);
 
     UPROPERTY(Transient)

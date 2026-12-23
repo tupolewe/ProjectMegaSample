@@ -115,6 +115,13 @@ public:
     UFUNCTION(BlueprintPure, Category="Parry")
     bool IsBlocking() const { return bHeld; }
 
+    /** Straight-line flight time in seconds for Delay Override. Invalid inputs return -1 to use Hit Delay.
+     * @param Distance Distance from the projectile origin to the target in cm at launch.
+     * @param ProjectileSpeed Constant speed in cm/s.
+     */
+    UFUNCTION(BlueprintPure, Category="Parry|Projectile", meta=(ReturnDisplayName="Hit Delay (Seconds)"))
+    static float CalculateProjectileHitDelay(float Distance, float ProjectileSpeed);
+
     /** Returns an ID unique to this component or -1 on failure. Even zero delay is queued.
      * @param DelayOverride Seconds to impact. Negative uses Hit Delay.
      * @param ParryStartDelayOverride Earliest perfect press in seconds after registration. Negative uses Parry Start Delay.

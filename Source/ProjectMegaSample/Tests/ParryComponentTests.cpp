@@ -18,6 +18,22 @@
 #include "GameFramework/Character.h"
 #endif
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProjectileHitDelayTest, "ProjectMegaSample.Combat.ProjectileHitDelay",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FProjectileHitDelayTest::RunTest(const FString&)
+{
+    const auto Delay = &UParryComponent::CalculateProjectileHitDelay;
+    TestEqual(TEXT("Flight time in seconds"), Delay(1200.f, 2400.f), 0.5f);
+    TestEqual(TEXT("Double distance"), Delay(2400.f, 2400.f), 1.f);
+    TestEqual(TEXT("Double speed"), Delay(1200.f, 4800.f), 0.25f);
+    TestEqual(TEXT("Point blank"), Delay(0.f, 2400.f), 0.f);
+    TestEqual(TEXT("Zero speed uses Hit Delay"), Delay(100.f, 0.f), -1.f);
+    TestEqual(TEXT("Negative speed"), Delay(100.f, -1.f), -1.f);
+    TestEqual(TEXT("Negative distance"), Delay(-1.f, 100.f), -1.f);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FParryTimingTest, "ProjectMegaSample.Combat.Parry",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

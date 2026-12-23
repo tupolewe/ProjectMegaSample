@@ -68,6 +68,18 @@ namespace
     }
 }
 
+float UParryComponent::CalculateProjectileHitDelay(float Distance, float ProjectileSpeed)
+{
+    if (!FMath::IsFinite(Distance) || Distance < 0.f ||
+        !FMath::IsFinite(ProjectileSpeed) || ProjectileSpeed <= 0.f)
+    {
+        return -1.f;
+    }
+
+    const float Seconds = Distance / ProjectileSpeed;
+    return FMath::IsFinite(Seconds) ? Seconds : -1.f;
+}
+
 UParryComponent::UParryComponent()
 {
     PrimaryComponentTick.bCanEverTick = true;

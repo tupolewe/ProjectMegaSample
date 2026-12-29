@@ -7,7 +7,7 @@ public class ProjectMegaSample : ModuleRules
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new string[]
         {
-            "Core", "CoreUObject", "Engine", "AIModule", "GameplayTasks", "ProceduralMeshComponent", "Niagara"
+            "Core", "CoreUObject", "Engine", "AIModule", "GameplayTasks", "ProceduralMeshComponent", "Niagara", "GameplayTags"
         });
     }
 }
